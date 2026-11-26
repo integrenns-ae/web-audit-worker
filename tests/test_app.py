@@ -108,13 +108,12 @@ def test_stundenlimit_greift_beim_sechsten_aufruf(client):
     assert r.status_code == 429
 
 
-def test_tageslimit_greift_auch_ohne_stundenlimit(client, db):
+def test_tageslimit_greift_auch_ohne_stundenlimit(client, roh_sql):
     # 15 Anfragen vor zwei Stunden: ausserhalb des Stundenfensters,
     # innerhalb des Tagesfensters.
     vorher = time.time() - 7200
     for _ in range(15):
-        db._c().execute("INSERT INTO req_log (ip, ts) VALUES (?,?)", ("testclient", vorher))
-    db._c().commit()
+        roh_sql("INSERT INTO req_log (ip, ts) VALUES (?,?)", "testclient", vorher)
     r = client.post("/audit", json={"url": "example.de"}, headers=AUTH)
     assert r.status_code == 429
 
@@ -295,13 +294,13 @@ def test_mandant_kann_sein_limit_nicht_per_header_zuruecksetzen(client, db, mand
     assert r.status_code == 429, "Mandant hat sein Limit per Header umgangen"
 
 
-def test_mandant_wird_nicht_unter_seiner_ip_gespeichert(client, db, mandanten_datei):
+def test_mandant_wird_nicht_unter_seiner_ip_gespeichert(client, db, roh_sql, mandanten_datei):
     """Datensparsamkeit: Fuer den Agenten wird gar keine IP gespeichert -
     sie waere immer die des Vilikon-VPS und damit nutzlos."""
     mandanten_datei([AGENT_EINTRAG])
     client.post("/audit", json={"url": "example.de"},
                 headers={**AGENT_AUTH, "X-Client-IP": "203.0.113.7"})
-    zeilen = [r["ip"] for r in db._c().execute("SELECT ip FROM req_log")]
+    zeilen = [r["ip"] for r in roh_sql("SELECT ip FROM req_log").fetchall()]
     assert zeilen == ["client:vilikon"]
     assert "203.0.113.7" not in zeilen
 
@@ -361,13 +360,12 @@ def test_eigener_auftrag_bleibt_lesbar(client, db, mandanten_datei):
     assert body["result"]["overall"] == 55
 
 
-def test_altauftrag_ohne_mandant_gehoert_dem_trichter(client, db):
+def test_altauftrag_ohne_mandant_gehoert_dem_trichter(client, db, roh_sql):
     """Beim Deploy der Mandantenfaehigkeit laufende Auftraege duerfen nicht
     unlesbar werden. Die Migration fuellt client_id nach - dieser Test deckt
     den Fall ab, dass eine Zeile trotzdem NULL hat."""
     db.create_job("alt", "https://example.de/", "example.de")
-    db._c().execute("UPDATE jobs SET client_id=NULL WHERE id='alt'")
-    db._c().commit()
+    roh_sql("UPDATE jobs SET client_id=NULL WHERE id='alt'")
     db.finish_job("alt", "done", result={"overall": 42})
     body = client.get("/audit/alt", headers=AUTH).json()
     assert body["result"]["overall"] == 42
@@ -409,7 +407,7 @@ def test_geerbtes_ergebnis_behaelt_seinen_zeitstempel(client, db, mandanten_date
     assert db.get_job(neue)["finished_at"] == original
 
 
-def test_eigenes_frisches_ergebnis_wird_nicht_kopiert(client, db, mandanten_datei):
+def test_eigenes_frisches_ergebnis_wird_nicht_kopiert(client, db, roh_sql, mandanten_datei):
     """Beim eigenen Treffer bleibt die alte job_id - sonst wuechse die
     Tabelle bei jedem Cache-Treffer um eine Zeile."""
     mandanten_datei([AGENT_EINTRAG])
@@ -420,17 +418,16 @@ def test_eigenes_frisches_ergebnis_wird_nicht_kopiert(client, db, mandanten_date
         body = client.post("/audit", json={"url": "example.de"},
                            headers=AGENT_AUTH).json()
         assert body["job_id"] == "eigen"
-    assert db._c().execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
+    assert roh_sql("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
 
 
-def test_laengerer_cooldown_des_mandanten_wird_benutzt(client, db, mandanten_datei):
+def test_laengerer_cooldown_des_mandanten_wird_benutzt(client, db, roh_sql, mandanten_datei):
     """Der Agent hat 12 Stunden Cooldown, der Trichter 10 Minuten. Ein zwei
     Stunden altes Ergebnis ist fuer den Agenten frisch, fuer den Besucher nicht."""
     mandanten_datei([AGENT_EINTRAG])
     db.create_job("alt", "https://example.de/", "example.de", client_id="trichter")
     db.finish_job("alt", "done", result={"overall": 61})
-    db._c().execute("UPDATE jobs SET finished_at=? WHERE id='alt'", (time.time() - 7200,))
-    db._c().commit()
+    roh_sql("UPDATE jobs SET finished_at=? WHERE id='alt'", time.time() - 7200)
 
     assert client.post("/audit", json={"url": "example.de"},
                        headers=AGENT_AUTH).json().get("cached") is True

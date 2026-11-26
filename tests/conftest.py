@@ -131,6 +131,27 @@ AGENT_EINTRAG = {
 
 
 @pytest.fixture
+def roh_sql(db):
+    """Direkter SQL-Zugriff - aber unter dem Lock von store.
+
+    Noetig, sobald ein Test den TestClient benutzt: Dessen Lifespan startet
+    _prune_loop, und dessen Aufraeum-Funktionen committen aus einem
+    Hintergrund-Thread auf DERSELBEN Verbindung. Liegt ein fremdes commit()
+    zwischen execute() und commit() eines Tests, ist dessen Transaktion schon
+    geschlossen und sqlite meldet "cannot commit - no transaction is active".
+
+    Genau das hat am 26.11.2026 einen Deploy rot gemacht - nach Wochen, in
+    denen dieselben Tests gruen waren. Ein Wettlauf meldet sich, wann er will.
+    """
+    def ausfuehren(sql, *params):
+        with db._LOCK:
+            cursor = db._c().execute(sql, params)
+            db._c().commit()
+            return cursor
+    return ausfuehren
+
+
+@pytest.fixture
 def client(db, monkeypatch):
     """Worker ohne Hintergrundlauf - deterministisch fuer Auth und Limits."""
     from fastapi.testclient import TestClient
